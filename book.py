@@ -1,9 +1,21 @@
 import argparse
 from datetime import datetime, timedelta
 
-from playwright.sync_api import sync_playwright, Page, Browser
+from playwright.sync_api import sync_playwright, Page
 
 import config
+
+EVENT_FILTERS = {
+    "json": {
+        "type": "value",
+        "value": {
+            "textSearch": config.SEARCH_TERM,
+            "calendarGroupId": f"{config.COMMUNITY_ID}|||{config.CALENDAR_GROUP}",
+            "tags": [],
+            "onlyAvailable": False,
+        },
+    }
+}
 
 
 def build_schedule_url(date: str) -> str:
@@ -15,6 +27,13 @@ def build_schedule_url(date: str) -> str:
     )
 
 
+def set_filters(page: Page) -> None:
+    page.evaluate(
+        "filters => localStorage.setItem('event_filters', JSON.stringify(filters))",
+        EVENT_FILTERS,
+    )
+
+
 def login(page: Page) -> None:
     page.fill('input[placeholder="Enter your email..."]', config.EMAIL)
     page.fill('input[placeholder="Enter your password..."]', config.PASSWORD)
@@ -22,21 +41,20 @@ def login(page: Page) -> None:
     page.wait_for_url("**/booking**", timeout=15000)
 
 
-def get_available_courts(page: Page) -> list[dict]:
-    page.wait_for_selector('a[href*="/booking/evt_"]', timeout=15000)
-
+def get_available_events(page: Page) -> list[dict]:
+    page.wait_for_timeout(2000)
     links = page.query_selector_all('a[href*="/booking/evt_"]')
-    courts = []
+    events = []
     for link in links:
         text = link.inner_text()
         href = link.get_attribute("href")
         has_spots = "Book Now" in text
-        courts.append({
+        events.append({
             "text": text.replace("\n", " | "),
             "href": href,
             "available": has_spots,
         })
-    return courts
+    return events
 
 
 def main():
@@ -60,6 +78,7 @@ def main():
 
     url = build_schedule_url(date_str)
     print(f"Booking date: {date_str}")
+    print(f"Search: {config.SEARCH_TERM}")
     print(f"URL: {url}")
 
     with sync_playwright() as p:
@@ -67,20 +86,27 @@ def main():
         context = browser.new_context(viewport={"width": 1280, "height": 900})
         page = context.new_page()
 
-        print("Navigating to booking page...")
+        print("\nNavigating to booking page...")
         page.goto(url)
+
+        print("Setting filters...")
+        set_filters(page)
 
         print("Logging in...")
         login(page)
-        print("Logged in successfully.")
+        print("Logged in.")
 
-        print(f"\nAvailable courts for {date_str}:")
+        page.wait_for_load_state("networkidle")
+
+        print(f"\nEvents for {date_str}:")
         print("-" * 60)
 
-        courts = get_available_courts(page)
-        for court in courts:
-            status = "AVAILABLE" if court["available"] else "FULL"
-            print(f"  [{status}] {court['text']}")
+        events = get_available_events(page)
+        if not events:
+            print("  No events found.")
+        for event in events:
+            status = "AVAILABLE" if event["available"] else "FULL"
+            print(f"  [{status}] {event['text']}")
 
         browser.close()
 
